@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini Task Manager</title>
+<style>
+  body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:#0f172a;color:#e2e8f0}
+  .wrap{max-width:900px;margin:0 auto;padding:16px}
+  h1{margin:0 0 12px}
+  .cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .card{background:#1e293b;border-radius:12px;padding:14px}
+  .bar{height:12px;background:#334155;border-radius:99px;overflow:hidden;margin-top:8px}
+  .fill{height:100%;background:#22c55e;width:0;transition:width .4s}
+  input{width:100%;padding:10px;margin:14px 0;border-radius:10px;border:1px solid #475569;background:#1e293b;color:inherit;box-sizing:border-box}
+  .tablebox{overflow-x:auto}
+  table{width:100%;border-collapse:collapse}
+  th,td{padding:8px;text-align:left;border-bottom:1px solid #334155;white-space:nowrap}
+  button{background:#ef4444;color:#fff;border:0;border-radius:8px;padding:6px 12px;cursor:pointer}
+  #msg{min-height:1.4em;margin:8px 0;color:#fbbf24;font-weight:600}
+  .mut{color:#94a3b8;font-size:.85rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Mini Task Manager</h1>
+  <div class="cards">
+    <div class="card"><b>CPU</b> <span id="cpuTxt">...</span><div class="bar"><div class="fill" id="cpuBar"></div></div></div>
+    <div class="card"><b>RAM</b> <span id="ramTxt">...</span><div class="bar"><div class="fill" id="ramBar"></div></div></div>
+  </div>
+  <input id="search" placeholder="Search process name... (example: chrome)" aria-label="Search">
+  <div id="msg" role="status"></div>
+  <div class="tablebox">
+    <table>
+      <thead><tr><th>PID</th><th>Name</th><th>Memory (MB)</th><th>Action</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <p class="mut" id="count"></p>
+</div>
+
+<script>
+const TOKEN = "__TOKEN__";   // the Python server fills this in
+let procs = [];
+
+async function loadSystem() {
+  const d = await (await fetch("/api/system")).json();
+  document.getElementById("cpuTxt").textContent = d.cpu + "%";
+  document.getElementById("cpuBar").style.width = d.cpu + "%";
+  document.getElementById("ramTxt").textContent = d.ram_percent + "%  (" + d.ram_used_gb + " of " + d.ram_total_gb + " GB)";
+  document.getElementById("ramBar").style.width = d.ram_percent + "%";
+}
+
+async function loadProcs() {
+  procs = await (await fetch("/api/processes")).json();
+  render();
+}
+
+function render() {
+  const word = document.getElementById("search").value.trim().toLowerCase();
+  const list = procs.filter(p => p.name.toLowerCase().includes(word)).slice(0, 100);
+  const body = document.getElementById("rows");
+  body.textContent = "";
+  list.forEach(p => {
+    const tr = document.createElement("tr");
+    [p.pid, p.name, p.memory.toFixed(1)].forEach(v => {
+      const td = document.createElement("td");
+      td.textContent = v;            // textContent is safe (no HTML injection)
+      tr.appendChild(td);
+    });
+    const td = document.createElement("td");
+    const b = document.createElement("button");
+    b.textContent = "Kill";
+    b.addEventListener("click", () => killProcess(p.pid, p.name));
+    td.appendChild(b);
+    tr.appendChild(td);
+    body.appendChild(tr);
+  });
+  document.getElementById("count").textContent = "Showing " + list.length + " of " + procs.length + " processes";
+}
+
+async function killProcess(pid, name) {
+  if (!confirm("Kill '" + name + "' (PID " + pid + ")?")) return;
+  const r = await fetch("/api/kill", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Token": TOKEN },
+    body: JSON.stringify({ pid: pid })
+  });
+  const d = await r.json();
+  document.getElementById("msg").textContent = d.message || d.error;
+  loadProcs();
+}
+
+document.getElementById("search").addEventListener("input", render);
+
+function refresh() { loadSystem().catch(() => {}); loadProcs().catch(() => {}); }
+refresh();
+setInterval(refresh, 4000);   // auto refresh every 4 seconds
+</script>
+</body>
+</html>
