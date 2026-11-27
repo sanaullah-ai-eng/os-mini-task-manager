@@ -12,13 +12,24 @@
   .card{background:#1e293b;border-radius:12px;padding:14px}
   .bar{height:12px;background:#334155;border-radius:99px;overflow:hidden;margin-top:8px}
   .fill{height:100%;background:#22c55e;width:0;transition:width .4s}
-  input{width:100%;padding:10px;margin:14px 0;border-radius:10px;border:1px solid #475569;background:#1e293b;color:inherit;box-sizing:border-box}
+  input[type=text]{width:100%;padding:10px;margin:14px 0;border-radius:10px;border:1px solid #475569;background:#1e293b;color:inherit;box-sizing:border-box}
   .tablebox{overflow-x:auto}
   table{width:100%;border-collapse:collapse}
   th,td{padding:8px;text-align:left;border-bottom:1px solid #334155;white-space:nowrap}
   button{background:#ef4444;color:#fff;border:0;border-radius:8px;padding:6px 12px;cursor:pointer}
+  button:disabled{background:#475569;color:#94a3b8;cursor:not-allowed}
   #msg{min-height:1.4em;margin:8px 0;color:#fbbf24;font-weight:600}
   .mut{color:#94a3b8;font-size:.85rem}
+  /* new parts */
+  .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:16px;margin-bottom:8px}
+  .toolbar label{cursor:pointer;display:flex;align-items:center;gap:6px}
+  .badge{display:inline-block;margin-top:10px;padding:6px 12px;border-radius:99px;font-size:.85rem;font-weight:600}
+  .badge.ok{background:#14532d;color:#86efac}
+  .badge.warn{background:#713f12;color:#fde68a}
+  .tag{background:#334155;color:#94a3b8;border-radius:6px;padding:2px 8px;font-size:.8rem}
+  tr.prot td{color:#64748b}
+  input[type=checkbox]{width:16px;height:16px;cursor:pointer}
+  input[type=checkbox]:disabled{cursor:not-allowed}
 </style>
 </head>
 <body>
@@ -28,11 +39,23 @@
     <div class="card"><b>CPU</b> <span id="cpuTxt">...</span><div class="bar"><div class="fill" id="cpuBar"></div></div></div>
     <div class="card"><b>RAM</b> <span id="ramTxt">...</span><div class="bar"><div class="fill" id="ramBar"></div></div></div>
   </div>
-  <input id="search" placeholder="Search process name... (example: chrome)" aria-label="Search">
+  <div id="adminBadge" class="badge warn">Checking permission...</div>
+
+  <input type="text" id="search" placeholder="Search process name... (example: chrome)" aria-label="Search">
+
+  <div class="toolbar">
+    <label><input type="checkbox" id="hideProt" checked> Hide protected processes</label>
+    <button id="killSel" disabled>Kill Selected (0)</button>
+    <button id="clearSel" style="background:#475569">Clear selection</button>
+  </div>
+
   <div id="msg" role="status"></div>
   <div class="tablebox">
     <table>
-      <thead><tr><th>PID</th><th>Name</th><th>Memory (MB)</th><th>Action</th></tr></thead>
+      <thead><tr>
+        <th><input type="checkbox" id="selAll" title="Select all (killable processes in the list)" aria-label="Select all"></th>
+        <th>PID</th><th>Name</th><th>Memory (MB)</th><th>Action</th>
+      </tr></thead>
       <tbody id="rows"></tbody>
     </table>
   </div>
@@ -42,6 +65,7 @@
 <script>
 const TOKEN = "__TOKEN__";   // the Python server fills this in
 let procs = [];
+const selected = new Set();  // PIDs the user ticked
 
 async function loadSystem() {
   const d = await (await fetch("/api/system")).json();
@@ -49,34 +73,94 @@ async function loadSystem() {
   document.getElementById("cpuBar").style.width = d.cpu + "%";
   document.getElementById("ramTxt").textContent = d.ram_percent + "%  (" + d.ram_used_gb + " of " + d.ram_total_gb + " GB)";
   document.getElementById("ramBar").style.width = d.ram_percent + "%";
+
+  const badge = document.getElementById("adminBadge");
+  if (d.admin) {
+    badge.className = "badge ok";
+    badge.textContent = "Running as Administrator: can kill more processes";
+  } else {
+    badge.className = "badge warn";
+    badge.textContent = "Normal mode: some processes will say 'access denied'. Restart the server and choose Yes for Administrator.";
+  }
 }
 
 async function loadProcs() {
   procs = await (await fetch("/api/processes")).json();
+  // forget selected PIDs that no longer exist
+  const alive = new Set(procs.map(p => p.pid));
+  [...selected].forEach(pid => { if (!alive.has(pid)) selected.delete(pid); });
   render();
 }
 
-function render() {
+function visibleList() {
   const word = document.getElementById("search").value.trim().toLowerCase();
-  const list = procs.filter(p => p.name.toLowerCase().includes(word)).slice(0, 100);
+  const hide = document.getElementById("hideProt").checked;
+  return procs.filter(p => p.name.toLowerCase().includes(word) && !(hide && p.protected));
+}
+
+function updateKillButton() {
+  const b = document.getElementById("killSel");
+  b.textContent = "Kill Selected (" + selected.size + ")";
+  b.disabled = selected.size === 0;
+}
+
+function render() {
+  const list = visibleList();
   const body = document.getElementById("rows");
   body.textContent = "";
   list.forEach(p => {
     const tr = document.createElement("tr");
+    if (p.protected) tr.className = "prot";
+
+    const tdc = document.createElement("td");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.disabled = p.protected;
+    cb.checked = selected.has(p.pid);
+    cb.addEventListener("change", () => {
+      if (cb.checked) selected.add(p.pid); else selected.delete(p.pid);
+      syncSelectAll();
+      updateKillButton();
+    });
+    tdc.appendChild(cb);
+    tr.appendChild(tdc);
+
     [p.pid, p.name, p.memory.toFixed(1)].forEach(v => {
       const td = document.createElement("td");
       td.textContent = v;            // textContent is safe (no HTML injection)
       tr.appendChild(td);
     });
+
     const td = document.createElement("td");
-    const b = document.createElement("button");
-    b.textContent = "Kill";
-    b.addEventListener("click", () => killProcess(p.pid, p.name));
-    td.appendChild(b);
+    if (p.protected) {
+      const t = document.createElement("span");
+      t.className = "tag";
+      t.textContent = "Protected";
+      td.appendChild(t);
+    } else {
+      const b = document.createElement("button");
+      b.textContent = "Kill";
+      b.addEventListener("click", () => killProcess(p.pid, p.name));
+      td.appendChild(b);
+    }
     tr.appendChild(td);
     body.appendChild(tr);
   });
-  document.getElementById("count").textContent = "Showing " + list.length + " of " + procs.length + " processes";
+  const hiddenProt = procs.filter(p => p.protected).length;
+  document.getElementById("count").textContent =
+    "Showing " + list.length + " of " + procs.length + " processes (" + hiddenProt + " are protected)";
+  syncSelectAll();
+  updateKillButton();
+}
+
+function syncSelectAll() {
+  const killable = visibleList().filter(p => !p.protected);
+  document.getElementById("selAll").checked =
+    killable.length > 0 && killable.every(p => selected.has(p.pid));
+}
+
+function showResult(d) {
+  document.getElementById("msg").textContent = d.message || d.error;
 }
 
 async function killProcess(pid, name) {
@@ -86,12 +170,34 @@ async function killProcess(pid, name) {
     headers: { "Content-Type": "application/json", "X-Token": TOKEN },
     body: JSON.stringify({ pid: pid })
   });
-  const d = await r.json();
-  document.getElementById("msg").textContent = d.message || d.error;
+  showResult(await r.json());
+  selected.delete(pid);
+  loadProcs();
+}
+
+async function killSelected() {
+  if (selected.size === 0) return;
+  if (!confirm("Kill " + selected.size + " selected process(es)?\nUnsaved work in those programs will be lost.")) return;
+  const r = await fetch("/api/kill_many", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Token": TOKEN },
+    body: JSON.stringify({ pids: [...selected] })
+  });
+  showResult(await r.json());
+  selected.clear();
   loadProcs();
 }
 
 document.getElementById("search").addEventListener("input", render);
+document.getElementById("hideProt").addEventListener("change", render);
+document.getElementById("killSel").addEventListener("click", killSelected);
+document.getElementById("clearSel").addEventListener("click", () => { selected.clear(); render(); });
+document.getElementById("selAll").addEventListener("change", e => {
+  visibleList().filter(p => !p.protected).forEach(p => {
+    if (e.target.checked) selected.add(p.pid); else selected.delete(p.pid);
+  });
+  render();
+});
 
 function refresh() { loadSystem().catch(() => {}); loadProcs().catch(() => {}); }
 refresh();
